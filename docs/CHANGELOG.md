@@ -12,6 +12,12 @@ If you are upgrading across breaking releases, follow the matching migration doc
 
 ---
 
+## [0.33.2] — 2026-12-27 — fix: every /design-system page has its own title and description
+
+### Fixed
+- **The generated design-system viewer is searchable.** Every page under `/design-system` used to serve the layout's one title ("Design System") and the app's site-wide description, so search engines saw a dozen duplicates. Each static page now exports `metadata` with its own title ("Color tokens", "Shared components"…) and a description built from the same model the page renders (component names and counts, token counts by category, open recommendations). Component pages export `generateMetadata` from the component itself (kind, file, ID, variant groups, pages that use it). The layout keeps "Design System" as the fallback and suffixes page titles with `| <App> Design System`. When the app's root layout sets `metadataBase`, each page also names itself canonical; without one no canonical is written (a relative one would resolve against localhost). `packages/cli/src/governance/design-system-site.ts`, `session.ts` (`SiteContext.metadataBase`). Takes effect on the next `coherent ds sync` or governed edit.
+- Classic generator fixes PJ-020…025 (#155): eyebrow budget, leaked code fences, never-written data imports, duplicate layout chrome, dynamic-route links.
+
 ## [0.33.1] — 2026-11-19
 
 ### Added
