@@ -244,6 +244,57 @@ describe('design system from a project', () => {
       expect(text).not.toMatch(/new Date\(\)|Date\.now\(\)/)
     }
   })
+
+  it('gives every viewer page its own title and a description from its own data, canonical only with metadataBase', () => {
+    const ctx = { appName: 'Demo', version: '1.0.0', edits: [], pages: ['/'], icons: [], hasIcons: false }
+    const ds = buildDesignSystem(buildGraph(root))
+    const files = renderDesignSystemFiles(ds, 'src/app', ctx)
+    const at = (f: string) => files.get('src/app/design-system/' + f)!
+    // The layout keeps the fallback and suffixes each page's own title.
+    expect(at('layout.tsx')).toContain('title: { default: \'Design System\', template: "%s | Demo Design System" }')
+    const statics = [
+      'page.tsx',
+      'components/page.tsx',
+      'shared/page.tsx',
+      'tokens/page.tsx',
+      'tokens/colors/page.tsx',
+      'tokens/typography/page.tsx',
+      'tokens/spacing/page.tsx',
+      'tokens/icons/page.tsx',
+      'sitemap/page.tsx',
+      'docs/page.tsx',
+      'recommendations/page.tsx',
+    ]
+    const titles = statics.map(f => at(f).match(/\n {2}title: "([^"]+)"/)?.[1] ?? null)
+    // The home page takes the layout default; the rest are distinct and short once suffixed.
+    expect(titles[0]).toBeNull()
+    const own = titles.slice(1) as string[]
+    expect(own.every(Boolean)).toBe(true)
+    expect(new Set(own).size).toBe(own.length)
+    for (const t of own) expect((t + ' | Demo Design System').length).toBeLessThan(60)
+    const descriptions = statics.map(f => at(f).match(/\n {2}description: "([^"]+)"/)?.[1])
+    expect(new Set(descriptions).size).toBe(statics.length)
+    const colors = ds.tokens.filter(t => t.category === 'color').length
+    expect(at('tokens/colors/page.tsx')).toContain(
+      `description: "${colors} color token${colors === 1 ? '' : 's'} of the Demo design system`,
+    )
+    expect(at('shared/page.tsx')).toContain('KpiCard')
+    // No metadataBase: a relative canonical would resolve against localhost, so none is written.
+    for (const [, text] of files) expect(text).not.toContain('canonical')
+    // Component pages: metadata from the component itself.
+    const detail = at('shared/[id]/page.tsx')
+    expect(detail).toContain('export async function generateMetadata')
+    expect(detail).toContain("title: c.name + ' component'")
+
+    const withBase = renderDesignSystemFiles(ds, 'src/app', { ...ctx, metadataBase: true })
+    expect(withBase.get('src/app/design-system/tokens/colors/page.tsx')).toContain(
+      'alternates: { canonical: "/design-system/tokens/colors" }',
+    )
+    expect(withBase.get('src/app/design-system/page.tsx')).toContain('alternates: { canonical: "/design-system" }')
+    expect(withBase.get('src/app/design-system/shared/[id]/page.tsx')).toContain(
+      "alternates: { canonical: '/design-system/shared/' + c.slug }",
+    )
+  })
 })
 
 describe('icons', () => {

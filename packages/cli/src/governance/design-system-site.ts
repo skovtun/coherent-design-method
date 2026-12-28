@@ -36,6 +36,8 @@ export interface SiteContext {
   rawValues?: { file: string; line: number; kind: string; value: string }[]
   /** lucide-react is a dependency: the Icons page can browse the whole set. */
   hasIcons: boolean
+  /** The root layout sets `metadataBase`, so each page can name itself canonical with a relative URL. */
+  metadataBase?: boolean
 }
 
 const FILES = [
@@ -698,10 +700,11 @@ export class PreviewBoundary extends Component<{ children: ReactNode }, { error:
 }
 `
 
-const LAYOUT = `${HEAD}import type { ReactNode } from 'react'
+const LAYOUT = (appName: string) => `${HEAD}import type { ReactNode } from 'react'
 import { Shell } from './_shell'
 
-export const metadata = { title: 'Design System' }
+// Pages name themselves ("Color tokens"); a page that does not falls back to "Design System".
+export const metadata = { title: { default: 'Design System', template: ${JSON.stringify(`%s | ${appName} Design System`)} } }
 
 export default function DesignSystemLayout({ children }: { children: ReactNode }) {
   return <Shell>{children}</Shell>
@@ -1710,12 +1713,37 @@ export function ComponentDetail({ slug }: { slug: string }) {
 }
 `
 
-const DETAIL_PAGE = (section: 'components' | 'shared') => `${HEAD}import { notFound } from 'next/navigation'
+const DETAIL_PAGE = (
+  section: 'components' | 'shared',
+  canonical: boolean,
+) => `${HEAD}import { notFound } from 'next/navigation'
 import { components } from '../../_data'
 import { ComponentDetail } from '../../_detail'
 
 export function generateStaticParams() {
   return components.filter(c => c.section === ${JSON.stringify(section)}).map(c => ({ id: c.slug }))
+}
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  const c = components.find(x => x.slug === id && x.section === ${JSON.stringify(section)})
+  if (!c) return {}
+  const n = (k: number, one: string) => k + ' ' + one + (k === 1 ? '' : 's')
+  const facts = [
+    c.id,
+    c.variants.length ? n(c.variants.length, 'variant group') + ' (' + c.variants.map(v => v.name).join(', ') + ')' : null,
+    c.parts.length ? n(c.parts.length, 'part') : null,
+    c.routes.length ? 'used on ' + n(c.routes.length, 'page') : 'not used on any page yet',
+  ].filter(Boolean)
+  return {
+    title: c.name + ' component',
+    description: c.name + ', a ' + c.kind.toLowerCase() + ' component (' + c.file + '): ' + facts.join(', ') + '. Preview, code and edit history.',${
+      canonical
+        ? `
+    alternates: { canonical: '/design-system/${section}/' + c.slug },`
+        : ''
+    }
+  }
 }
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
@@ -2006,14 +2034,145 @@ export default function RecommendationsPage() {
 }
 `
 
+/**
+ * Search metadata for one static viewer page: its own title (the layout adds
+ * "| <App> Design System"), a description built from the page's own data, and a self
+ * canonical when the app sets `metadataBase` (a relative canonical needs one).
+ */
+function pageMeta(title: string, description: string, path: string, canonical: boolean): string {
+  // No title: the page takes the layout's default ("Design System"), not "Design System | Design System".
+  const lines = [
+    ...(title ? [`  title: ${JSON.stringify(title)},`] : []),
+    `  description: ${JSON.stringify(description)},`,
+  ]
+  if (canonical) lines.push(`  alternates: { canonical: ${JSON.stringify(path)} },`)
+  return `\nexport const metadata = {\n${lines.join('\n')}\n}\n`
+}
+
+const plural = (k: number, one: string, many = one + 's') => `${k} ${k === 1 ? one : many}`
+
+/** Names for a description: the first few, then how many more. */
+function someNames(names: string[], max = 5): string {
+  if (names.length <= max) return names.join(', ')
+  return `${names.slice(0, max).join(', ')} and ${names.length - max} more`
+}
+
+/** Title, description and path of every static viewer page, from the same model the pages render. */
+function pageMetas(ds: DesignSystem, ctx: SiteContext, live: Set<string>): Map<string, string> {
+  const app = ctx.appName
+  const canonical = ctx.metadataBase === true
+  const base = ds.components.filter(c => c.kind === 'ui')
+  const shared = ds.components.filter(c => c.kind !== 'ui')
+  const count = (cat: TokenCategory) => ds.tokens.filter(t => t.category === cat).length
+  const colors = count('color')
+  const textSizes = ds.tokens.filter(t => t.category === 'size' && t.name.startsWith('--text-')).length
+  const libraries = [...new Set(ctx.icons.map(i => i.library))]
+  const primitiveFiles = new Set(base.map(c => c.file))
+  const open = (
+    [
+      [
+        shared.filter(c => !live.has(c.slug)).length,
+        'shared component without a preview',
+        'shared components without a preview',
+      ],
+      [shared.filter(c => c.routes.length === 0).length, 'unused component', 'unused components'],
+      [
+        ds.tokens.filter(t => t.category === 'color' && !t.dark).length,
+        'color token without a dark value',
+        'color tokens without a dark value',
+      ],
+      [(ctx.rawValues ?? []).filter(v => !primitiveFiles.has(v.file)).length, 'hardcoded value', 'hardcoded values'],
+    ] as [number, string, string][]
+  )
+    .filter(([k]) => k > 0)
+    .map(([k, one, many]) => plural(k, one, many))
+  const pages: [string, string, string, string][] = [
+    [
+      'page.tsx',
+      '',
+      `${app} design system, generated from its code: ${plural(base.length, 'base component')}, ${plural(shared.length, 'shared component')}, ${plural(ds.tokens.length, 'design token')}, and ${plural(ctx.pages.length, 'page')} built from them.`,
+      '',
+    ],
+    [
+      'components/page.tsx',
+      'Base components',
+      `${plural(base.length, 'base component')} of the ${app} design system${base.length ? `: ${someNames(base.map(c => c.name))}` : ''}. Each with its variants, sizes and code.`,
+      '/components',
+    ],
+    [
+      'shared/page.tsx',
+      'Shared components',
+      `${plural(shared.length, 'shared product component')} of the ${app} design system${shared.length ? `: ${someNames(shared.map(c => c.name))}` : ''}. Preview, props and the pages that use each.`,
+      '/shared',
+    ],
+    [
+      'tokens/page.tsx',
+      'Design tokens',
+      `${plural(ds.tokens.length, 'design token')} of the ${app} design system: ${colors} color, ${count('font')} font, ${count('radius')} radius and ${count('shadow')} shadow, read from its stylesheet.`,
+      '/tokens',
+    ],
+    [
+      'tokens/colors/page.tsx',
+      'Color tokens',
+      `${plural(colors, 'color token')} of the ${app} design system, light and dark, with contrast ratios and the components that use each.`,
+      '/tokens/colors',
+    ],
+    [
+      'tokens/typography/page.tsx',
+      'Typography tokens',
+      `Typography of the ${app} design system: ${plural(count('font'), 'font token')}, ${plural(textSizes, 'type scale step')}, weights, line height and letter spacing.`,
+      '/tokens/typography',
+    ],
+    [
+      'tokens/spacing/page.tsx',
+      'Spacing and radius tokens',
+      `Spacing scale, ${plural(count('radius'), 'radius token')} and ${plural(count('shadow'), 'shadow token')} of the ${app} design system.`,
+      '/tokens/spacing',
+    ],
+    [
+      'tokens/icons/page.tsx',
+      'Icons',
+      `${plural(ctx.icons.length, 'icon')} the ${app} app uses${libraries.length ? ` (${libraries.join(', ')})` : ''}, with the files that import each.`,
+      '/tokens/icons',
+    ],
+    [
+      'sitemap/page.tsx',
+      'Sitemap',
+      `${plural(ctx.pages.length, 'page')} of the ${app} app, grouped by section, with the components each one is built from.`,
+      '/sitemap',
+    ],
+    [
+      'docs/page.tsx',
+      'How to change it',
+      `How to change the ${app} design system through a coding agent: by component ID, by token, on one page only, or by adding a component. Every edit is verified.`,
+      '/docs',
+    ],
+    [
+      'recommendations/page.tsx',
+      'Recommendations',
+      open.length
+        ? `Open recommendations for the ${app} design system: ${open.join(', ')}.`
+        : `Checks on the ${app} design system: every shared component has a preview and a page, every color token a dark value, and no hardcoded values.`,
+      '/recommendations',
+    ],
+  ]
+  return new Map(
+    pages.map(([file, title, description, path]) => [
+      file,
+      pageMeta(title, description, '/design-system' + path, canonical),
+    ]),
+  )
+}
+
 /** All viewer files for this design system, keyed by project-relative path. */
 export function renderDesignSystemFiles(ds: DesignSystem, appDir: string, ctx: SiteContext): Map<string, string> {
   const dir = `${appDir}/design-system`
   const { code: previews, ui: uiPreviews, live } = renderPreviews(ds, dir)
   const icons = renderIcons(ds, ctx, dir)
+  const canonical = ctx.metadataBase === true
   const files: [string, string][] = [
     ['page.tsx', HOME],
-    ['layout.tsx', LAYOUT],
+    ['layout.tsx', LAYOUT(ctx.appName)],
     ['_data.ts', renderData(ds, ctx, live)],
     [DS_VOLATILE, renderActivity(ds, ctx)],
     ['_copy.tsx', COPY],
@@ -2033,12 +2192,13 @@ export function renderDesignSystemFiles(ds: DesignSystem, appDir: string, ctx: S
     ['tokens/spacing/page.tsx', SPACING],
     ['tokens/icons/page.tsx', ICONS_PAGE],
     ['components/page.tsx', INDEX('components')],
-    ['components/[id]/page.tsx', DETAIL_PAGE('components')],
+    ['components/[id]/page.tsx', DETAIL_PAGE('components', canonical)],
     ['shared/page.tsx', INDEX('shared')],
-    ['shared/[id]/page.tsx', DETAIL_PAGE('shared')],
+    ['shared/[id]/page.tsx', DETAIL_PAGE('shared', canonical)],
     ['sitemap/page.tsx', SITEMAP],
     ['docs/page.tsx', DOCS],
     ['recommendations/page.tsx', RECOMMENDATIONS],
   ]
-  return new Map(files.map(([f, c]) => [`${dir}/${f}`, c]))
+  const metas = pageMetas(ds, ctx, live)
+  return new Map(files.map(([f, c]) => [`${dir}/${f}`, c + (metas.get(f) ?? '')]))
 }

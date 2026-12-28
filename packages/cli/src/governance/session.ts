@@ -480,6 +480,13 @@ function siteContext(root: string, graph: ProjectGraph, exclude?: string, curren
       .flatMap(n => rawValues(n.id, readFileSync(join(root, n.id), 'utf-8')).map(v => ({ file: n.id, ...v })))
       .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line),
     hasIcons: 'lucide-react' in deps,
+    metadataBase: ['tsx', 'ts', 'jsx', 'js'].some(ext => {
+      try {
+        return /\bmetadataBase\b/.test(readFileSync(join(root, graph.appDir, `layout.${ext}`), 'utf-8'))
+      } catch {
+        return false // no root layout with this extension
+      }
+    }),
   }
 }
 
